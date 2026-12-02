@@ -1,0 +1,5 @@
+dono.txt
+dados.json
+*.bak
+*.log
+node_modules
