@@ -127,6 +127,76 @@ R['POST /dono/repor'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true });
 };
+db.cels = db.cels || {};
+const cel = u => (db.cels[u.email] = db.cels[u.email] || { aparelhos: {}, eventos: [] });
+const ev = (c, id, texto) => { c.eventos.unshift({ t: Date.now(), id, texto }); c.eventos.length = Math.min(c.eventos.length, 100); };
+R['POST /cel/codigo'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.codigo = String(Math.floor(100000 + Math.random() * 900000));
+  c.codigoAte = Date.now() + 600000;
+  c.principal = String(b.id || '');
+  c.aparelhos[c.principal] = { nome: b.nome || 'Principal', visto: Date.now(), principal: true, ordens: [] };
+  ev(c, c.principal, 'Código gerado');
+  save();
+  send(res, 200, { codigo: c.codigo });
+};
+R['POST /cel/ligar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  if (!c.codigo || String(b.codigo) !== c.codigo || Date.now() > c.codigoAte) return send(res, 400, { erro: 'Código errado ou expirado' });
+  const id = String(b.id || '');
+  c.aparelhos[id] = { nome: b.nome || 'Celular', visto: Date.now(), ordens: [] };
+  ev(c, id, 'Celular ligado');
+  save();
+  send(res, 200, { ok: true, principal: c.principal });
+};
+R['POST /cel/vivo'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const a = cel(u).aparelhos[String(b.id || '')];
+  if (!a) return send(res, 404, { erro: 'Celular não ligado' });
+  a.visto = Date.now();
+  a.info = b.info || a.info;
+  const ordens = a.ordens;
+  a.ordens = [];
+  save();
+  send(res, 200, { ordens });
+};
+R['POST /cel/ordem'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const a = c.aparelhos[String(b.para || '')];
+  if (!a) return send(res, 404, { erro: 'Celular não existe' });
+  a.ordens.push({ t: Date.now(), tipo: String(b.tipo || ''), dados: b.dados || {} });
+  ev(c, String(b.para), 'Ordem: ' + String(b.tipo || ''));
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /cel/estado'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const lista = Object.keys(c.aparelhos).map(id => {
+    const a = c.aparelhos[id];
+    return { id, nome: a.nome, principal: !!a.principal, online: Date.now() - a.visto < 45000, visto: a.visto, info: a.info || null };
+  });
+  send(res, 200, { aparelhos: lista, eventos: c.eventos });
+};
+R['POST /cel/remover'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || '');
+  if (!c.aparelhos[id] || c.aparelhos[id].principal) return send(res, 400, { erro: 'Não pode remover' });
+  delete c.aparelhos[id];
+  ev(c, id, 'Celular removido');
+  save();
+  send(res, 200, { ok: true });
+};
 http.createServer(async (req, res) => {
   const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
