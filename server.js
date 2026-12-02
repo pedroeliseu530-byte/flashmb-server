@@ -198,7 +198,8 @@ R['POST /cel/remover'] = async (req, res, b) => {
   send(res, 200, { ok: true });
 };
 http.createServer(async (req, res) => {
-  const f = R[req.method + ' ' + req.url.split('?')[0]];
+  require('./cel.js')(app);
+const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
   try { await f(req, res, await body(req)); }
   catch (e) { send(res, 500, { erro: 'Erro interno' }); }
