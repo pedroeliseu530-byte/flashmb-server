@@ -34,4 +34,27 @@ module.exports = function(app) {
     setDb(d);
     res.json({ok:true});
   });
+
+  app.post('/cel/ordem', (req,res) => {
+    const { token, id, ordem } = req.body;
+    const d = getDb();
+    const donoToken = Object.keys(d).find(k => d[k].cod && d[k].celulares[id]);
+    if (!donoToken) return res.status(404).json({erro:'nao ligado'});
+    Object.keys(d[donoToken].celulares).forEach(k => {
+      if (k !== id) d[donoToken].celulares[k].ordens.push(ordem);
+    });
+    setDb(d);
+    res.json({ok:true});
+  });
+
+  app.post('/cel/ordens', (req,res) => {
+    const { token, id } = req.body;
+    const d = getDb();
+    const donoToken = Object.keys(d).find(k => d[k].celulares && d[k].celulares[id]);
+    if (!donoToken) return res.status(404).json({erro:'nao ligado'});
+    const ordens = d[donoToken].celulares[id].ordens || [];
+    d[donoToken].celulares[id].ordens = [];
+    setDb(d);
+    res.json({ok:true, ordens: ordens});
+  });
 };
