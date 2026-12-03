@@ -163,7 +163,7 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   const ordens = a.ordens;
   a.ordens = [];
   save();
-  send(res, 200, { ordens });
+  send(res, 200, { ordens, parado: !!a.parado });
 };
 R['POST /cel/ordem'] = async (req, res, b) => {
   const u = user(req);
@@ -182,7 +182,7 @@ R['GET /cel/estado'] = async (req, res) => {
   const c = cel(u);
   const lista = Object.keys(c.aparelhos).map(id => {
     const a = c.aparelhos[id];
-    return { id, nome: a.nome, principal: !!a.principal, online: Date.now() - a.visto < 45000, visto: a.visto, info: a.info || null };
+    return { id, nome: a.nome, principal: !!a.principal, parado: !!a.parado, online: Date.now() - a.visto < 45000, visto: a.visto, info: a.info || null };
   });
   send(res, 200, { aparelhos: lista, eventos: c.eventos });
 };
@@ -198,9 +198,37 @@ R['POST /cel/remover'] = async (req, res, b) => {
   send(res, 200, { ok: true });
 };
 http.createServer(async (req, res) => {
-  require('./cel.js')(app);
 const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
   try { await f(req, res, await body(req)); }
   catch (e) { send(res, 500, { erro: 'Erro interno' }); }
 }).listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('FLASH MB servidor na porta 3000'));
+R['POST /cel/parar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const de = c.aparelhos[String(b.de || '')];
+  const a = c.aparelhos[String(b.id || '')];
+  if (!de || !de.principal) return send(res, 403, { erro: 'Só o principal' });
+  if (!a) return send(res, 404, { erro: 'Celular não existe' });
+  if (a.principal) return send(res, 400, { erro: 'Não pode parar o principal' });
+  a.parado = !!b.parado;
+  ev(c, String(b.id), a.parado ? 'Parado pelo principal' : 'Ligado pelo principal');
+  save();
+  send(res, 200, { ok: true, parado: a.parado });
+};
+R['POST /cel/principal'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || '');
+  const a = c.aparelhos[id];
+  if (!a) return send(res, 404, { erro: 'Celular não ligado' });
+  if (b.ligar) {
+    Object.keys(c.aparelhos).forEach(k => { c.aparelhos[k].principal = false; });
+    a.principal = true; a.parado = false; c.principal = id;
+  } else if (c.principal === id) { a.principal = false; c.principal = ''; }
+  ev(c, id, b.ligar ? 'Passou a principal' : 'Deixou de ser principal');
+  save();
+  send(res, 200, { ok: true, principal: c.principal });
+};
