@@ -256,6 +256,39 @@ R['GET /bot/estado'] = async (req, res) => {
     send(res, 200, Object.assign({ ok: true }, x.est));
   };
 });
+db.pedidos = db.pedidos || {};
+const gerarT = () => { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; const p = () => Array.from({ length: 5 }, () => c[Math.floor(Math.random() * c.length)]).join(''); return 'FM-' + p() + '-' + p(); };
+R['POST /bot/pedir'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const n = String(b.numero || '').replace(/\D/g, '');
+  if (n.length < 9 || n.length > 13) return send(res, 400, { erro: 'Número inválido' });
+  const p = db.pedidos[u.email] = db.pedidos[u.email] || { token: gerarT(), estado: 'pendente' };
+  p.numero = n; save();
+  send(res, 200, { ok: true, estado: p.estado });
+};
+R['GET /bot/meu'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const p = db.pedidos[u.email];
+  if (!p) return send(res, 404, { erro: 'Sem pedido' });
+  const x = bots[p.token] || { est: {} };
+  const on = !!x.t && Date.now() - x.t < 20000;
+  send(res, 200, { estado: p.estado, numero: p.numero, codigo: x.est.codigo || '' });
+};
+R['GET /bot/pendentes'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const l = Object.keys(db.pedidos).filter(e => db.pedidos[e].estado === 'pendente').map(e => ({ email: e, numero: db.pedidos[e].numero, token: db.pedidos[e].token }));
+  send(res, 200, { pedidos: l });
+};
+R['POST /bot/criado'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const p = db.pedidos[b.email];
+  if (!p) return send(res, 404, { erro: 'Sem pedido' });
+  p.estado = 'criado'; save();
+  send(res, 200, { ok: true });
+};
+
 http.createServer(async (req, res) => {
 const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
