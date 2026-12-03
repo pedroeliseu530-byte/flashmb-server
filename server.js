@@ -40,8 +40,11 @@ R['POST /registo'] = async (req, res, b) => {
   if (!email.includes('@') || String(b.senha || '').length < 6 || !b.nome)
     return send(res, 400, { erro: 'Dados inválidos (senha com 6+ caracteres)' });
   if (db.users[email]) return send(res, 409, { erro: 'Email já registado' });
+  const cod = db.codes[String(b.codigo || '').trim().toUpperCase()];
+  if (!cod || cod.usado || cod.revogado) return send(res, 403, { error: 'Sem código de aluguel' });
   const salt = rnd(8);
-  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', salt, h: hash(b.senha, salt), ate: 0 };
+  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', salt, h: hash(b.senha, salt), ate: Date.now() + (cod.ms || cod.dias * 86400000) };
+  cod.usado = email; cod.quando = Date.now(); save();
   send(res, 200, { token: novoToken('user', email), conta: fmt(db.users[email]) });
 };
 R['POST /login'] = async (req, res, b) => {
@@ -63,7 +66,7 @@ R['POST /ativar'] = async (req, res, b) => {
     return send(res, 400, { erro: 'Senha inválida ou já usada' });
   c.usado = u.email;
   c.quando = Date.now();
-  u.ate = Math.max(u.ate, Date.now()) + c.dias * 86400000;
+  u.ate = Math.max(u.ate, Date.now()) + (c.ms || c.dias * 86400000);
   save();
   send(res, 200, fmt(u));
 };
@@ -97,7 +100,7 @@ R['POST /dono/gerar'] = async (req, res, b) => {
   const out = [];
   for (let i = 0; i < Math.min(+b.qtd || 1, 50); i++) {
     const c = 'JT-' + rnd(2).toUpperCase() + '-' + rnd(2).toUpperCase();
-    db.codes[c] = { dias: +b.dias || 30, criado: Date.now(), email: String(b.email || '').slice(0, 80) };
+    db.codes[c] = { dias: +b.dias || 30, unidade: ['min','h','d'].includes(b.unidade) ? b.unidade : 'd', ms: (+b.dias || 30) * ({min:60000,h:3600000,d:86400000}[b.unidade] || 86400000), criado: Date.now(), email: String(b.email || '').slice(0, 80) };
     out.push(c);
   }
   save();
