@@ -231,6 +231,31 @@ R['POST /cel/remover'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true });
 };
+const bots = {};
+const BT = req => String(req.headers['x-token'] || '').trim().toUpperCase();
+R['POST /bot/sync'] = async (req, res, b) => {
+  const t = BT(req);
+  if (!/^FM-[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(t)) return send(res, 401, { erro: 'Token inválido' });
+  const x = bots[t] = bots[t] || { cmds: [] };
+  x.est = b.estado || {}; x.t = Date.now();
+  const cmds = x.cmds; x.cmds = [];
+  send(res, 200, { cmds });
+};
+R['GET /bot/estado'] = async (req, res) => {
+  const x = bots[BT(req)];
+  if (!x) return send(res, 404, { erro: 'Bot não ligado' });
+  const on = Date.now() - x.t < 20000;
+  send(res, 200, Object.assign({}, x.est, { conectado: on && !!x.est.conectado, online: on, agora: Date.now() }));
+};
+['parar', 'retomar', 'modo', 'numero', 'atraso'].forEach(n => {
+  R['POST /bot/' + n] = async (req, res, b) => {
+    const x = bots[BT(req)];
+    if (!x) return send(res, 404, { erro: 'Bot não ligado' });
+    x.cmds.push({ rota: '/' + n, corpo: b });
+    x.cmds = x.cmds.slice(-20);
+    send(res, 200, Object.assign({ ok: true }, x.est));
+  };
+});
 http.createServer(async (req, res) => {
 const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
