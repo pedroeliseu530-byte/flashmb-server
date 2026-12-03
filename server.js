@@ -186,6 +186,37 @@ R['GET /cel/estado'] = async (req, res) => {
   });
   send(res, 200, { aparelhos: lista, eventos: c.eventos });
 };
+R['POST /ref/usar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const ref = String(b.ref || '').trim();
+  if (!ref) return send(res, 400, { erro: 'Sem referência' });
+  c.refs = c.refs || {};
+  if (c.refs[ref]) return send(res, 200, { ok: false, por: c.refs[ref].por });
+  c.refs[ref] = { por: String(b.por || ''), t: Date.now() };
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /cel/concluido'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.concluidos = c.concluidos || [];
+  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '' });
+  if (c.concluidos.length > 200) c.concluidos.shift();
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /bot/concluidos'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const lista = c.concluidos || [];
+  c.concluidos = [];
+  save();
+  send(res, 200, { lista });
+};
 R['POST /cel/remover'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
