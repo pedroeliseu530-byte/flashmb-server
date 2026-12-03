@@ -203,7 +203,7 @@ R['POST /cel/concluido'] = async (req, res, b) => {
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
   const c = cel(u);
   c.concluidos = c.concluidos || [];
-  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '' });
+  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '', ok: b.ok !== false, motivo: b.motivo || '', trocarSim: !!b.trocarSim });
   if (c.concluidos.length > 200) c.concluidos.shift();
   save();
   send(res, 200, { ok: true });
