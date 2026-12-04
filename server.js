@@ -162,7 +162,7 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   const a = cel(u).aparelhos[String(b.id || '')];
   if (!a) return send(res, 404, { erro: 'Celular não ligado' });
   a.visto = Date.now();
-  a.info = b.info || a.info; if (b.nome) a.nome = String(b.nome).slice(0, 40);
+  a.info = b.info || a.info; if (b.nome) a.nome = String(b.nome).slice(0, 40); if (b.extra && typeof b.extra === "object") a.info = Object.assign({}, a.info || {}, b.extra);
   const ordens = a.ordens;
   a.ordens = [];
   save();
