@@ -201,6 +201,15 @@ R['POST /ref/usar'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true });
 };
+R['POST /cel/limpar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sess\u00e3o' });
+  const c = cel(u);
+  let n = 0;
+  for (const id of Object.keys(c.aparelhos)) { const a = c.aparelhos[id]; n += (a.ordens || []).length; a.ordens = [{ t: Date.now(), tipo: 'limpar', dados: {} }]; }
+  save();
+  send(res, 200, { ok: true, removidas: n });
+};
 R['POST /cel/concluido'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
