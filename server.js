@@ -324,3 +324,23 @@ R['POST /cel/principal'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true, principal: c.principal });
 };
+
+R['POST /ref/chegou'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sessão' });
+  const ref = String(b.ref || '').trim();
+  if (!ref) return send(res, 400, { error: 'Sem referência' });
+  const c = cel(u);
+  c.chegou = c.chegou || {};
+  c.chegou[ref] = { t: Date.now() };
+  save();
+  send(res, 200, { ok: true });
+};
+
+R['POST /ref/viu'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sessão' });
+  const ref = String(b.ref || '').trim();
+  const c = cel(u);
+  send(res, 200, { chegou: !!(c.chegou && c.chegou[ref]) });
+};
