@@ -6,6 +6,36 @@ const DONO = __dirname + '/dono.txt';
 let db = { users: {}, codes: {}, tokens: {} };
 if (fs.existsSync(FILE)) db = JSON.parse(fs.readFileSync(FILE, 'utf8'));
 const save = () => fs.writeFileSync(FILE, JSON.stringify(db));
+// CLOUD_PATCH
+const UP = process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL;
+const UT = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN;
+let ultimo = '', pronto = false;
+const nuvem = async (cmd) => {
+  const r = await fetch(UP, { method: 'POST', headers: { Authorization: 'Bearer ' + UT, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
+  return r.json();
+};
+const estado = () => JSON.stringify({ db, bots });
+
+const iniciarNuvem = async () => {
+  if (!UP || !UT) return console.log('NUVEM: sem variaveis Upstash');
+  try {
+    const r = await nuvem(['GET', 'flashmb']);
+    if (r.result) {
+      const d = JSON.parse(r.result);
+      if (d.db) db = d.db;
+      Object.assign(bots, d.bots || {});
+      ultimo = r.result;
+      console.log('NUVEM: dados carregados');
+    } else console.log('NUVEM: vazia, a gravar o estado atual');
+    pronto = true;
+  } catch (e) { console.log('NUVEM erro ao carregar: ' + e.message); setTimeout(iniciarNuvem, 10000); }
+};
+setInterval(async () => {
+  if (!pronto) return;
+  try { const t = estado(); if (t === ultimo) return; await nuvem(['SET', 'flashmb', t]); ultimo = t; }
+  catch (e) { console.log('NUVEM erro ao gravar: ' + e.message); }
+}, 20000);
+
 const hash = (s, salt) => crypto.scryptSync(s, salt, 32).toString('hex');
 const rnd = n => crypto.randomBytes(n).toString('hex');
 const send = (res, code, obj) => {
@@ -325,7 +355,7 @@ const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
   try { await f(req, res, await body(req)); }
   catch (e) { send(res, 500, { erro: 'Erro interno' }); }
-}).listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('FLASH MB servidor na porta 3000'));
+}).listen(process.env.PORT || 3000, '0.0.0.0', () => { console.log('FLASH MB servidor na porta 3000'); iniciarNuvem(); });
 R['POST /cel/parar'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
