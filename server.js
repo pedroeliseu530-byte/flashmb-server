@@ -168,6 +168,27 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   save();
   send(res, 200, { ordens, parado: !!a.parado });
 };
+R['POST /sms/tarefa'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u); const agora = Date.now(); const de = String(b.de || '');
+  const mbs = (a) => Math.max(0, Number(a.info && a.info.mb0) || 0) + Math.max(0, Number(a.info && a.info.mb1) || 0);
+  const cand = Object.entries(c.aparelhos || {}).filter(([id, a]) => id !== de && agora - (a.visto || 0) < 45000 && !a.parado && !(a.info && (a.info.f_acc === false || a.info.transf === false)));
+  if (!cand.length) return send(res, 404, { erro: 'Nenhum celular de transferências online' });
+  cand.sort((x, y) => mbs(y[1]) - mbs(x[1]));
+  const [id, a] = cand[0];
+  const d = { megas: String(b.megas || ''), numero: String(b.numero || ''), cliente: String(b.cliente || ''), ref: String(b.ref || '') };
+  a.ordens = a.ordens || []; a.ordens.push({ t: agora, tipo: 'transferir', dados: d });
+  c.vendasSms = c.vendasSms || []; c.vendasSms.unshift(Object.assign({ t: agora, de, para: id, nome: a.nome || id, valor: String(b.valor || '') }, d));
+  c.vendasSms.length = Math.min(c.vendasSms.length, 100);
+  ev(c, id, 'Tarefa SMS: ' + d.megas + ' MB para ' + d.numero);
+  save(); send(res, 200, { ok: true, para: id, nome: a.nome || id });
+};
+R['POST /sms/vendas'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  send(res, 200, { vendas: cel(u).vendasSms || [] });
+};
 R['POST /cel/ordem'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
