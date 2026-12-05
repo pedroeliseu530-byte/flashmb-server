@@ -25,6 +25,7 @@ const user = req => {
   return e && e.tipo === 'user' ? db.users[e.email] : null;
 };
 const isDono = req => {
+  if (process.env.GESTOR_KEY && tok(req) === process.env.GESTOR_KEY) return true;
   const e = db.tokens[tok(req)];
   return !!e && e.tipo === 'dono';
 };
