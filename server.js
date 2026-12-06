@@ -199,6 +199,27 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   save();
   send(res, 200, { ordens, parado: !!a.parado });
 };
+R['POST /cel/desligar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || ''), alvo = String(b.alvo || '');
+  if (!c.principal || id !== c.principal) return send(res, 403, { erro: 'Só o celular principal desliga' });
+  if (!alvo || alvo === c.principal || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
+  const nome = c.aparelhos[alvo].nome;
+  delete c.aparelhos[alvo];
+  c.codigoAte = 0;
+  ev(c, c.principal, 'Celular desligado: ' + nome);
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /cel/lista'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const out = Object.keys(c.aparelhos || {}).map(id => ({ id: id, nome: c.aparelhos[id].nome, visto: c.aparelhos[id].visto, principal: id === c.principal }));
+  send(res, 200, { principal: c.principal || '', aparelhos: out });
+};
 R['POST /sms/tarefa'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
