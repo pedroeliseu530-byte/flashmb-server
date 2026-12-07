@@ -199,6 +199,28 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   save();
   send(res, 200, { ordens, parado: !!a.parado });
 };
+R['POST /bot/grupos'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.grupos = Array.isArray(b.grupos) ? b.grupos.slice(0, 300) : [];
+  c.gruposT = Date.now();
+  save();
+  send(res, 200, { ok: true, n: c.grupos.length });
+};
+R['GET /camp/grupos'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  send(res, 200, { grupos: (c.grupos || []).map(g => ({ id: g.id, nome: g.nome, n: (g.numeros || []).length })), t: c.gruposT || 0 });
+};
+R['GET /camp/numeros'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const id = String((req.url.split('id=')[1] || '')).split('&')[0];
+  const g = (cel(u).grupos || []).find(x => encodeURIComponent(x.id) === id || x.id === decodeURIComponent(id));
+  send(res, 200, { numeros: g ? g.numeros : [] });
+};
 R['POST /cel/desligar'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
