@@ -291,8 +291,8 @@ R['POST /ref/usar'] = async (req, res, b) => {
   const ref = String(b.ref || '').trim();
   if (!ref) return send(res, 400, { erro: 'Sem referência' });
   c.refs = c.refs || {};
-  if (c.refs[ref]) return send(res, 200, { ok: false, por: c.refs[ref].por });
-  c.refs[ref] = { por: String(b.por || ''), t: Date.now() };
+  if (c.refs[ref]) return send(res, 200, { ok: false, por: c.refs[ref].por, entregue: c.refs[ref].entregue });
+  c.refs[ref] = { por: String(b.por || ''), t: Date.now() }; if (c.refs[ref].por === 'app') c.refs[ref].entregue = false;
   save();
   send(res, 200, { ok: true });
 };
@@ -311,7 +311,7 @@ R['POST /cel/concluido'] = async (req, res, b) => {
   const c = cel(u);
   c.concluidos = c.concluidos || [];
   c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '', ok: b.ok !== false, motivo: b.motivo || '', trocarSim: !!b.trocarSim });
-  if (c.concluidos.length > 200) c.concluidos.shift();
+  if (c.concluidos.length > 200) c.concluidos.shift(); if (b.ref && b.ok === true) { const r0 = (c.refs || {})[String(b.ref).trim()]; if (r0 && r0.por === 'app') r0.entregue = true; }
   save();
   send(res, 200, { ok: true });
 };
@@ -441,6 +441,15 @@ R['POST /ref/chegou'] = async (req, res, b) => {
   send(res, 200, { ok: true });
 };
 
+R['POST /ref/libertar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sess\u00e3o' });
+  const c = cel(u);
+  const ref = String(b.ref || '').trim();
+  const r0 = (c.refs || {})[ref];
+  if (r0 && r0.por === 'app' && r0.entregue === false) { delete c.refs[ref]; save(); return send(res, 200, { ok: true, libertada: true }); }
+  send(res, 200, { ok: true, libertada: false });
+};
 R['POST /ref/viu'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { error: 'Sem sessão' });
