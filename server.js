@@ -126,7 +126,7 @@ R['POST /dono/login'] = async (req, res, b) => {
     return send(res, 401, { erro: 'Senha do dono errada' });
   send(res, 200, { token: novoToken('dono', '') });
 };
-const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || 'https://wa.me/message/SADX5W7MMMSJL1', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
+const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || 'https://wa.me/258854128696', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
 R['GET /planos'] = async (req, res) => { send(res, 200, PLANOS); };
 R['POST /dono/gerar'] = async (req, res, b) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
