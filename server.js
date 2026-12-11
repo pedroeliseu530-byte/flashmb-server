@@ -43,7 +43,7 @@ const send = (res, code, obj) => {
   res.end(JSON.stringify(obj));
 };
 const dias = u => Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000));
-const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, ate: u.ate, dias: dias(u), visto: u.visto || 0 });
+const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: u.ate, dias: dias(u), visto: u.visto || 0 });
 const body = req => new Promise(ok => {
   let d = '';
   req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
@@ -74,7 +74,7 @@ R['POST /registo'] = async (req, res, b) => {
   const cod = db.codes[String(b.codigo || '').trim().toUpperCase()];
   if (!cod || cod.usado || cod.revogado) return send(res, 403, { error: 'Sem código de aluguel' });
   const salt = rnd(8);
-  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', salt, h: hash(b.senha, salt), ate: Date.now() + (cod.ms || cod.dias * 86400000) };
+  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', plano: cod.plano || 'essencial', salt, h: hash(b.senha, salt), ate: Date.now() + (cod.ms || cod.dias * 86400000) };
   cod.usado = email; cod.quando = Date.now(); save();
   send(res, 200, { token: novoToken('user', email), conta: fmt(db.users[email]) });
 };
@@ -97,7 +97,7 @@ R['POST /ativar'] = async (req, res, b) => {
     return send(res, 400, { erro: 'Senha inválida ou já usada' });
   c.usado = u.email;
   c.quando = Date.now();
-  u.ate = Math.max(u.ate, Date.now()) + (c.ms || c.dias * 86400000);
+  u.ate = Math.max(u.ate, Date.now()) + (c.ms || c.dias * 86400000); if (c.plano) u.plano = c.plano;
   save();
   send(res, 200, fmt(u));
 };
@@ -126,12 +126,14 @@ R['POST /dono/login'] = async (req, res, b) => {
     return send(res, 401, { erro: 'Senha do dono errada' });
   send(res, 200, { token: novoToken('dono', '') });
 };
+const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || '', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
+R['GET /planos'] = async (req, res) => { send(res, 200, PLANOS); };
 R['POST /dono/gerar'] = async (req, res, b) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
   const out = [];
   for (let i = 0; i < Math.min(+b.qtd || 1, 50); i++) {
     const c = 'JT-' + rnd(2).toUpperCase() + '-' + rnd(2).toUpperCase();
-    db.codes[c] = { dias: +b.dias || 30, unidade: ['min','h','d'].includes(b.unidade) ? b.unidade : 'd', ms: (+b.dias || 30) * ({min:60000,h:3600000,d:86400000}[b.unidade] || 86400000), criado: Date.now(), email: String(b.email || '').slice(0, 80) };
+    db.codes[c] = { plano: (b.plano === 'basico' ? 'basico' : 'essencial'), dias: +b.dias || 30, unidade: ['min','h','d'].includes(b.unidade) ? b.unidade : 'd', ms: (+b.dias || 30) * ({min:60000,h:3600000,d:86400000}[b.unidade] || 86400000), criado: Date.now(), email: String(b.email || '').slice(0, 80) };
     out.push(c);
   }
   save();
