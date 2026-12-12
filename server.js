@@ -42,8 +42,11 @@ const send = (res, code, obj) => {
   res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(obj));
 };
-const dias = u => Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000));
-const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: u.ate, dias: dias(u), visto: u.visto || 0 });
+const gratisAte = () => (db.gratis && db.gratis.ate > Date.now()) ? db.gratis.ate : 0;
+const ateEf = u => u.suspenso ? 0 : Math.max(u.ate, gratisAte());
+const dias = u => Math.max(0, Math.ceil((ateEf(u) - Date.now()) / 86400000));
+const fmtDono = u => ({ nome: u.nome, email: u.email, plano: u.plano || 'essencial', ate: u.ate, dias: Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000)), visto: u.visto || 0, suspenso: !!u.suspenso });
+const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0 });
 const body = req => new Promise(ok => {
   let d = '';
   req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
@@ -71,11 +74,13 @@ R['POST /registo'] = async (req, res, b) => {
   if (!email.includes('@') || String(b.senha || '').length < 6 || !b.nome)
     return send(res, 400, { erro: 'Dados inválidos (senha com 6+ caracteres)' });
   if (db.users[email]) return send(res, 409, { erro: 'Email já registado' });
-  const cod = db.codes[String(b.codigo || '').trim().toUpperCase()];
-  if (!cod || cod.usado || cod.revogado) return send(res, 403, { error: 'Sem código de aluguel' });
+  const cod0 = db.codes[String(b.codigo || '').trim().toUpperCase()];
+  const cod = cod0 && !cod0.usado && !cod0.revogado ? cod0 : null;
+  if (!cod && !gratisAte()) return send(res, 403, { error: 'Sem código de aluguel' });
   const salt = rnd(8);
-  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', plano: cod.plano || 'essencial', salt, h: hash(b.senha, salt), ate: Date.now() + (cod.ms || cod.dias * 86400000) };
-  cod.usado = email; cod.quando = Date.now(); save();
+  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', plano: cod ? (cod.plano || 'essencial') : 'essencial', salt, h: hash(b.senha, salt), ate: cod ? Date.now() + (cod.ms || cod.dias * 86400000) : Date.now() };
+  if (cod) { cod.usado = email; cod.quando = Date.now(); }
+  save();
   send(res, 200, { token: novoToken('user', email), conta: fmt(db.users[email]) });
 };
 R['POST /login'] = async (req, res, b) => {
@@ -119,6 +124,9 @@ R['POST /sair'] = async (req, res) => {
   send(res, 200, { ok: true });
 };
 R['POST /dono/login'] = async (req, res, b) => {
+  const DE = String(process.env.DONO_EMAIL || 'pedroeliseu530@gmail.com').toLowerCase();
+  const uu = user(req);
+  if (!uu || String(uu.email).toLowerCase() !== DE) return send(res, 403, { erro: 'Só o dono desta conta pode entrar' });
   let s = '';
   try { s = (process.env.DONO_SENHA || fs.readFileSync(DONO, 'utf8')).trim(); } catch (e) {}
   const a = Buffer.from(String(b.senha || '')), z = Buffer.from(s);
@@ -127,7 +135,8 @@ R['POST /dono/login'] = async (req, res, b) => {
   send(res, 200, { token: novoToken('dono', '') });
 };
 const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || 'https://wa.me/258854128696', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
-R['GET /planos'] = async (req, res) => { send(res, 200, PLANOS); };
+const precoDe = p => (db.precos && db.precos[p.id] != null) ? db.precos[p.id] : p.preco30;
+R['GET /planos'] = async (req, res) => { send(res, 200, Object.assign({}, PLANOS, { planos: PLANOS.planos.map(p => Object.assign({}, p, { preco30: precoDe(p) })) })); };
 R['POST /dono/gerar'] = async (req, res, b) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
   const out = [];
@@ -160,6 +169,49 @@ R['POST /dono/repor'] = async (req, res, b) => {
   const c = db.codes[String(b.codigo || '').toUpperCase()];
   if (!c) return send(res, 404, { erro: 'Código não existe' });
   delete c.revogado;
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /dono/painel'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const g = gratisAte(); const pr = {}; PLANOS.planos.forEach(p => { pr[p.id] = precoDe(p); });
+  send(res, 200, { utilizadores: Object.values(db.users).map(fmtDono), codigos: Object.keys(db.codes).map(k => ({ codigo: k, ...db.codes[k] })), gratis: { ativo: !!g, ate: g, dias: g ? Math.ceil((g - Date.now()) / 86400000) : 0 }, precos: pr });
+};
+R['POST /dono/dias'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const u = db.users[String(b.email || '').toLowerCase()]; const n = parseInt(b.dias, 10);
+  if (!u) return send(res, 404, { erro: 'Cliente não existe' });
+  if (!n) return send(res, 400, { erro: 'Dias inválidos' });
+  u.ate = (n > 0 ? Math.max(u.ate, Date.now()) : u.ate) + n * 86400000; save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/suspender'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const u = db.users[String(b.email || '').toLowerCase()];
+  if (!u) return send(res, 404, { erro: 'Cliente não existe' });
+  u.suspenso = !!b.suspenso; save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/apagar'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const e = String(b.email || '').toLowerCase();
+  if (!db.users[e]) return send(res, 404, { erro: 'Cliente não existe' });
+  delete db.users[e];
+  Object.keys(db.tokens).forEach(t => { if (db.tokens[t].email === e) delete db.tokens[t]; });
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/gratis'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  if (b.desligar) db.gratis = { ate: 0 };
+  else { const n = parseInt(b.dias, 10); if (!(n > 0 && n <= 365)) return send(res, 400, { erro: 'Dias inválidos (1 a 365)' }); db.gratis = { ate: Date.now() + n * 86400000 }; }
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/precos'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  db.precos = db.precos || {};
+  for (const id of ['basico', 'essencial']) { const v = parseInt(b[id], 10); if (v > 0) db.precos[id] = v; }
   save();
   send(res, 200, { ok: true });
 };
