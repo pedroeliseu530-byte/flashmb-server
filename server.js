@@ -275,6 +275,21 @@ R['GET /camp/numeros'] = async (req, res) => {
   const g = (cel(u).grupos || []).find(x => encodeURIComponent(x.id) === id || x.id === decodeURIComponent(id));
   send(res, 200, { numeros: g ? g.numeros : [] });
 };
+R['POST /bot/top'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.tops = (b && typeof b.tops === 'object' && b.tops) ? b.tops : {};
+  c.topsT = Date.now();
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /camp/top'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  send(res, 200, { tops: c.tops || {}, t: c.topsT || 0 });
+};
 R['POST /cel/desligar'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
