@@ -582,3 +582,29 @@ function paginaRef(req, res) {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(html);
 }
+
+// CANCELAR_PATCH
+R['POST /cel/cancelar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const ref = String(b.ref || '').trim();
+  const numero = String(b.numero || '').replace(/\D/g, '').slice(-9);
+  if (!ref && !numero) return send(res, 400, { erro: 'Diz a referência ou o número' });
+  const c = cel(u);
+  let tiradas = 0;
+  for (const id of Object.keys(c.aparelhos || {})) {
+    const a = c.aparelhos[id];
+    a.ordens = (a.ordens || []).filter(o => {
+      if (['limpar', 'cancelar', 'avisar'].includes(o.tipo)) return true;
+      const d = o.dados || {};
+      const bate = (ref && String(d.ref || '') === ref) || (numero && String(d.numero || '').replace(/\D/g, '').slice(-9) === numero);
+      if (bate) tiradas++;
+      return !bate;
+    });
+    a.ordens.push({ t: Date.now(), tipo: 'cancelar', dados: { ref, numero } });
+  }
+  if (ref && c.refs && c.refs[ref]) c.refs[ref].cancelado = true;
+  ev(c, '', 'Cancelar: ' + (ref || numero));
+  save();
+  send(res, 200, { ok: true, tiradas });
+};
