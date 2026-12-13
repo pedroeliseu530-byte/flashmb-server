@@ -46,7 +46,8 @@ const gratisAte = () => (db.gratis && db.gratis.ate > Date.now()) ? db.gratis.at
 const ateEf = u => u.suspenso ? 0 : Math.max(u.ate, gratisAte());
 const dias = u => Math.max(0, Math.ceil((ateEf(u) - Date.now()) / 86400000));
 const fmtDono = u => ({ nome: u.nome, email: u.email, plano: u.plano || 'essencial', ate: u.ate, dias: Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000)), visto: u.visto || 0, suspenso: !!u.suspenso });
-const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0 });
+const abasBloq = pl => (db.planoAbas && db.planoAbas[pl]) || (pl === 'basico' ? [2, 4, 5, 7, 12] : []);
+const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0, abasBloq: abasBloq(u.plano || 'essencial') });
 const body = req => new Promise(ok => {
   let d = '';
   req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
@@ -175,7 +176,7 @@ R['POST /dono/repor'] = async (req, res, b) => {
 R['GET /dono/painel'] = async (req, res) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
   const g = gratisAte(); const pr = {}; PLANOS.planos.forEach(p => { pr[p.id] = precoDe(p); });
-  send(res, 200, { utilizadores: Object.values(db.users).map(fmtDono), codigos: Object.keys(db.codes).map(k => ({ codigo: k, ...db.codes[k] })), gratis: { ativo: !!g, ate: g, dias: g ? Math.ceil((g - Date.now()) / 86400000) : 0 }, precos: pr });
+  send(res, 200, { utilizadores: Object.values(db.users).map(fmtDono), codigos: Object.keys(db.codes).map(k => ({ codigo: k, ...db.codes[k] })), gratis: { ativo: !!g, ate: g, dias: g ? Math.ceil((g - Date.now()) / 86400000) : 0 }, precos: pr, abasBloq: { basico: abasBloq('basico'), essencial: abasBloq('essencial') } });
 };
 R['POST /dono/dias'] = async (req, res, b) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
@@ -205,6 +206,14 @@ R['POST /dono/gratis'] = async (req, res, b) => {
   if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
   if (b.desligar) db.gratis = { ate: 0 };
   else { const n = parseInt(b.dias, 10); if (!(n > 0 && n <= 365)) return send(res, 400, { erro: 'Dias inválidos (1 a 365)' }); db.gratis = { ate: Date.now() + n * 86400000 }; }
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/abas'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  if (!['basico', 'essencial'].includes(b.plano) || !Array.isArray(b.bloqueadas)) return send(res, 400, { erro: 'Dados inválidos' });
+  db.planoAbas = db.planoAbas || {};
+  db.planoAbas[b.plano] = b.bloqueadas.map(Number).filter((n) => n >= 0 && n <= 13 && n !== 10);
   save();
   send(res, 200, { ok: true });
 };
