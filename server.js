@@ -47,7 +47,7 @@ const ateEf = u => u.suspenso ? 0 : Math.max(u.ate, gratisAte());
 const dias = u => Math.max(0, Math.ceil((ateEf(u) - Date.now()) / 86400000));
 const fmtDono = u => ({ nome: u.nome, email: u.email, plano: u.plano || 'essencial', ate: u.ate, dias: Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000)), visto: u.visto || 0, suspenso: !!u.suspenso });
 const abasBloq = pl => (db.planoAbas && db.planoAbas[pl]) || (pl === 'basico' ? [2, 4, 5, 7, 12] : []);
-const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0, abasBloq: abasBloq(u.plano || 'essencial') });
+const fmt = u => ({ ref: refDe(u), refPremio: refPremioTxt(), nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0, abasBloq: abasBloq(u.plano || 'essencial') });
 const body = req => new Promise(ok => {
   let d = '';
   req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
@@ -472,6 +472,7 @@ R['POST /bot/criado'] = async (req, res, b) => {
 };
 
 http.createServer(async (req, res) => {
+if (req.method === 'GET' && /^\/r\/[A-Za-z0-9_-]{2,20}/.test(req.url)) return paginaRef(req, res);
 const f = R[req.method + ' ' + req.url.split('?')[0]];
   if (!f) return send(res, 404, { erro: 'Não existe' });
   try { await f(req, res, await body(req)); }
@@ -535,3 +536,49 @@ R['POST /ref/viu'] = async (req, res, b) => {
   const c = cel(u);
   send(res, 200, { chegou: !!(c.chegou && c.chegou[ref]) });
 };
+
+// REF_PATCH (partilha e ganha)
+const refPremioTxt = () => String(process.env.REF_PREMIO || '+3 dias grátis');
+const escH = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const mascara = e => { const p = String(e || '').split('@'); return p.length === 2 ? p[0].slice(0, 2) + '***@' + p[1] : ''; };
+function refDe(u) {
+  if (!u.ref) {
+    let c;
+    do { c = rnd(3).toUpperCase(); } while (Object.values(db.users).some(x => x.ref === c));
+    u.ref = c;
+    save();
+  }
+  return u.ref;
+}
+function paginaRef(req, res) {
+  const cod = String(req.url.split('?')[0].split('/')[2] || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20);
+  const quem = cod ? Object.values(db.users).find(x => x.ref === cod) : null;
+  const base = String(PLANOS.whatsapp || 'https://wa.me/258854128696');
+  const msg = quem
+    ? 'Olá! Fui convidado por ' + quem.nome + ' (' + mascara(quem.email) + ', código ' + cod + ') e quero o aplicativo FLASH MB.'
+    : 'Olá! Quero o aplicativo FLASH MB.';
+  const href = escH(base + (base.includes('?') ? '&' : '?') + 'text=' + encodeURIComponent(msg));
+  const conv = quem ? '<p>Foste convidado por</p><h2>' + escH(quem.nome) + '</h2>' : '<p>Foste convidado para o aplicativo</p>';
+  const html = [
+    '<!doctype html><html lang="pt"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>FLASH MB</title>',
+    '<style>',
+    'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#07122b;color:#fff;font-family:Arial,sans-serif}',
+    '.c{width:88%;max-width:380px;background:rgba(255,255,255,.07);border:1px solid #1fd6e6;border-radius:20px;padding:28px 22px;text-align:center}',
+    '.l{font-size:15px;letter-spacing:2px;color:#1fd6e6}',
+    'h1{margin:10px 0 14px;font-size:26px}',
+    'h2{margin:0 0 6px;font-size:28px;color:#1fd6e6}',
+    'p{color:#b8c4dc;font-size:15px;line-height:1.5;margin:6px 0}',
+    '.b{display:block;margin:22px 0 10px;padding:15px;border-radius:14px;background:linear-gradient(90deg,#1fa855,#25d366);color:#fff;font-weight:bold;font-size:17px;text-decoration:none}',
+    '</style></head><body><div class="c">',
+    '<div class="l">VASCO TECH &lt;/&gt;</div>',
+    '<h1>FLASH MB</h1>',
+    conv,
+    '<a class="b" href="' + href + '">Pedir o aplicativo no WhatsApp</a>',
+    '<p>Vais falar diretamente connosco para receber o aplicativo.</p>',
+    '</div></body></html>'
+  ].join('');
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(html);
+}
