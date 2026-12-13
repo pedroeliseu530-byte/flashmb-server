@@ -304,8 +304,9 @@ R['POST /cel/desligar'] = async (req, res, b) => {
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
   const c = cel(u);
   const id = String(b.id || ''), alvo = String(b.alvo || '');
-  if (!c.principal || id !== c.principal) return send(res, 403, { erro: 'Só o celular principal desliga' });
-  if (!alvo || alvo === c.principal || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
+  const eP = (c.principal && id === c.principal) || (c.aparelhos[id] && c.aparelhos[id].info && c.aparelhos[id].info.princ === true);
+  if (!eP) return send(res, 403, { erro: 'Só o celular principal desliga' });
+  if (!alvo || alvo === id || alvo === c.principal || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
   const nome = c.aparelhos[alvo].nome;
   delete c.aparelhos[alvo];
   c.codigoAte = 0;
@@ -484,7 +485,7 @@ R['POST /cel/parar'] = async (req, res, b) => {
   const c = cel(u);
   const de = c.aparelhos[String(b.de || '')];
   const a = c.aparelhos[String(b.id || '')];
-  if (!de || !de.principal) return send(res, 403, { erro: 'Só o principal' });
+  if (!de || !(de.principal || (de.info && de.info.princ === true))) return send(res, 403, { erro: 'Só o principal' });
   if (!a) return send(res, 404, { erro: 'Celular não existe' });
   if (a.principal) return send(res, 400, { erro: 'Não pode parar o principal' });
   a.parado = !!b.parado;
@@ -607,4 +608,23 @@ R['POST /cel/cancelar'] = async (req, res, b) => {
   ev(c, '', 'Cancelar: ' + (ref || numero));
   save();
   send(res, 200, { ok: true, tiradas });
+};
+
+// AVISAR_PATCH
+R['POST /cel/avisar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const agora = Date.now();
+  const on = (a) => a && agora - (a.visto || 0) < 45000 && !a.parado;
+  let ids = Object.keys(c.aparelhos || {}).filter(id => on(c.aparelhos[id]) && c.aparelhos[id].info && c.aparelhos[id].info.pag === true);
+  if (!ids.length && c.principal && on(c.aparelhos[c.principal])) ids = [c.principal];
+  if (!ids.length) return send(res, 404, { erro: 'Nenhum celular de pagamentos online' });
+  const id = ids[0], a = c.aparelhos[id];
+  const dados = Object.assign({}, b.dados || {}, { ref: String(b.ref || ''), numero: String(b.numero || ''), msg: String(b.msg || '') });
+  a.ordens = a.ordens || [];
+  a.ordens.push({ t: agora, tipo: 'avisar', dados });
+  ev(c, id, 'Avisar: ' + (dados.ref || dados.numero));
+  save();
+  send(res, 200, { ok: true, para: id, nome: a.nome || id });
 };
