@@ -306,8 +306,9 @@ R['POST /cel/desligar'] = async (req, res, b) => {
   const id = String(b.id || ''), alvo = String(b.alvo || '');
   const eP = (c.principal && id === c.principal) || (c.aparelhos[id] && c.aparelhos[id].info && c.aparelhos[id].info.princ === true);
   if (!eP) return send(res, 403, { erro: 'Só o celular principal desliga' });
-  if (!alvo || alvo === id || alvo === c.principal || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
+  if (!alvo || alvo === id || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
   const nome = c.aparelhos[alvo].nome;
+  if (alvo === c.principal) c.principal = id;
   delete c.aparelhos[alvo];
   c.codigoAte = 0;
   ev(c, c.principal, 'Celular desligado: ' + nome);
@@ -389,7 +390,20 @@ R['POST /cel/concluido'] = async (req, res, b) => {
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
   const c = cel(u);
   c.concluidos = c.concluidos || [];
-  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '', ok: b.ok !== false, motivo: b.motivo || '', trocarSim: !!b.trocarSim });
+  c.partes = c.partes || {}; c.rids = c.rids || [];
+  const rid = String(b.rid || '');
+  if (rid && c.rids.includes(rid)) return send(res, 200, { ok: true, repetido: true });
+  if (rid) { c.rids.push(rid); if (c.rids.length > 300) c.rids.shift(); }
+  const ref1 = String(b.ref || '').trim();
+  const pt = ref1 ? c.partes[ref1] : null;
+  let megasT = b.megas || '', motivoT = b.motivo || '', dispsT = [];
+  if (pt) {
+    dispsT = (pt.disps || []).slice(); if (b.disp && !dispsT.includes(b.disp)) dispsT.push(b.disp);
+    if (b.ok !== false) megasT = (Number(megasT) || 0) + (pt.entregue || 0);
+    else { const tot = (pt.entregue || 0) + (Number(b.entregue) || 0); if (tot > 0) motivoT = String(motivoT).replace(/ \(entregue .*?\)/, '') + ' (entregue ' + tot + ' MB no total)'; }
+    delete c.partes[ref1];
+  }
+  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: megasT, disp: b.disp || '', dispNome: String(b.dispNome || ''), disps: dispsT, ok: b.ok !== false, motivo: motivoT, trocarSim: !!b.trocarSim });
   if (c.concluidos.length > 200) c.concluidos.shift(); if (b.ref && b.ok === true) { const r0 = (c.refs || {})[String(b.ref).trim()]; if (r0 && r0.por === 'app') r0.entregue = true; }
   save();
   send(res, 200, { ok: true });
@@ -539,7 +553,12 @@ R['POST /ref/viu'] = async (req, res, b) => {
 };
 
 // REF_PATCH (partilha e ganha)
-const refPremioTxt = () => String(process.env.REF_PREMIO || '+3 dias grátis');
+const refPremioTxt = () => String(db.refPremio || process.env.REF_PREMIO || '+3 dias grátis');
+R['POST /dono/premio'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  db.refPremio = String(b.texto || '').trim().slice(0, 80); save();
+  send(res, 200, { ok: true, premio: refPremioTxt() });
+};
 const escH = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const mascara = e => { const p = String(e || '').split('@'); return p.length === 2 ? p[0].slice(0, 2) + '***@' + p[1] : ''; };
 function refDe(u) {
@@ -621,10 +640,37 @@ R['POST /cel/avisar'] = async (req, res, b) => {
   if (!ids.length && c.principal && on(c.aparelhos[c.principal])) ids = [c.principal];
   if (!ids.length) return send(res, 404, { erro: 'Nenhum celular de pagamentos online' });
   const id = ids[0], a = c.aparelhos[id];
-  const dados = Object.assign({}, b.dados || {}, { ref: String(b.ref || ''), numero: String(b.numero || ''), msg: String(b.msg || '') });
+  const dados = Object.assign({}, b.dados || {}, { ref: String(b.ref || ''), numero: String(b.numero || ''), msg: String(b.msg || ''), cliente: String(b.cliente || (b.dados && b.dados.cliente) || ''), megas: String(b.megas || (b.dados && b.dados.megas) || ''), hora: String(b.hora || (b.dados && b.dados.hora) || '') });
   a.ordens = a.ordens || [];
   a.ordens.push({ t: agora, tipo: 'avisar', dados });
   ev(c, id, 'Avisar: ' + (dados.ref || dados.numero));
+  save();
+  send(res, 200, { ok: true, para: id, nome: a.nome || id });
+};
+
+// REPASSAR_PATCH (transferência parcial entre celulares)
+R['POST /cel/repassar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u); const agora = Date.now();
+  const ref = String(b.ref || '').trim(), de = String(b.de || '');
+  const numero = String(b.numero || '').replace(/\D/g, '').slice(-9);
+  const rest = Math.max(0, Number(b.megas) || 0);
+  if (!ref || !numero || !rest) return send(res, 400, { erro: 'Dados incompletos' });
+  c.partes = c.partes || {};
+  const pt = c.partes[ref] || { entregue: 0, tentados: [], disps: [] };
+  const mbs = (a) => Math.max(0, Number(a.info && a.info.mb0) || 0) + Math.max(0, Number(a.info && a.info.mb1) || 0);
+  const tent = pt.tentados.concat(de ? [de] : []);
+  const cand = Object.entries(c.aparelhos || {}).filter(([id, a]) => !tent.includes(id) && agora - (a.visto || 0) < 45000 && !a.parado && !(a.info && (a.info.f_acc === false || a.info.transf === false)) && mbs(a) > 0);
+  if (!cand.length) return send(res, 404, { erro: 'Nenhum outro celular com megas' });
+  cand.sort((x, y) => mbs(y[1]) - mbs(x[1]));
+  const [id, a] = cand[0];
+  pt.tentados = tent; pt.entregue = (pt.entregue || 0) + Math.max(0, Number(b.entregue) || 0);
+  if (de && !pt.disps.includes(de)) pt.disps.push(de);
+  c.partes[ref] = pt;
+  a.ordens = a.ordens || [];
+  a.ordens.push({ t: agora, tipo: 'transferir', dados: { megas: String(rest), numero, cliente: String(b.cliente || ''), ref } });
+  ev(c, id, 'Repassado: ' + rest + ' MB para ' + numero);
   save();
   send(res, 200, { ok: true, para: id, nome: a.nome || id });
 };
