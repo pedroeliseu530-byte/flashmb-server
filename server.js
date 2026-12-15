@@ -636,9 +636,14 @@ R['POST /cel/avisar'] = async (req, res, b) => {
   const c = cel(u);
   const agora = Date.now();
   const on = (a) => a && agora - (a.visto || 0) < 45000 && !a.parado;
-  let ids = Object.keys(c.aparelhos || {}).filter(id => on(c.aparelhos[id]) && c.aparelhos[id].info && c.aparelhos[id].info.pag === true);
-  if (!ids.length && c.principal && on(c.aparelhos[c.principal])) ids = [c.principal];
-  if (!ids.length) return send(res, 404, { erro: 'Nenhum celular de pagamentos online' });
+  const de = String(b.de || '');
+  const todos = Object.keys(c.aparelhos || {}).filter(id => id !== de && on(c.aparelhos[id]));
+  const inf = (id) => c.aparelhos[id].info || {};
+  const puros = todos.filter(id => inf(id).pag === true && inf(id).transf === false);
+  const princ = todos.filter(id => c.principal === id && inf(id).pag !== false);
+  const comPag = todos.filter(id => inf(id).pag === true);
+  const ids = puros.length ? puros : (princ.length ? princ : comPag);
+  if (!ids.length) return send(res, 404, { erro: 'Nenhum outro celular de pagamentos online' });
   const id = ids[0], a = c.aparelhos[id];
   const dados = Object.assign({}, b.dados || {}, { ref: String(b.ref || ''), numero: String(b.numero || ''), msg: String(b.msg || ''), cliente: String(b.cliente || (b.dados && b.dados.cliente) || ''), megas: String(b.megas || (b.dados && b.dados.megas) || ''), hora: String(b.hora || (b.dados && b.dados.hora) || '') });
   a.ordens = a.ordens || [];
