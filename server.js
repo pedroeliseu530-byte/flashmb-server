@@ -293,6 +293,22 @@ R['POST /bot/top'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true });
 };
+R['POST /camp/wa'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const msg = String(b.msg || '').trim().slice(0, 3000), id = String(b.id || '');
+  if (!msg || !(id === 'todos' || id.endsWith('@g.us'))) return send(res, 400, { erro: 'Falta o grupo ou a mensagem' });
+  cel(u).campwa = { id, msg, t: Date.now() };
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /bot/campwa'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const x = cel(u), p = x.campwa;
+  if (p) { delete x.campwa; save(); }
+  send(res, 200, { camp: p && Date.now() - p.t < 1800000 ? p : null });
+};
 R['GET /camp/top'] = async (req, res) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
