@@ -1,0 +1,513 @@
+const http = require('http');
+const fs = require('fs');
+const crypto = require('crypto');
+const FILE = __dirname + '/dados.json';
+const DONO = __dirname + '/dono.txt';
+let db = { users: {}, codes: {}, tokens: {} };
+if (fs.existsSync(FILE)) db = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+const save = () => fs.writeFileSync(FILE, JSON.stringify(db));
+// CLOUD_PATCH
+const UP = process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_URL;
+const UT = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.UPSTASH_TOKEN;
+let ultimo = '', pronto = false;
+const nuvem = async (cmd) => {
+  const r = await fetch(UP, { method: 'POST', headers: { Authorization: 'Bearer ' + UT, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
+  return r.json();
+};
+const estado = () => JSON.stringify({ db, bots });
+
+const iniciarNuvem = async () => {
+  if (!UP || !UT) return console.log('NUVEM: sem variaveis Upstash');
+  try {
+    const r = await nuvem(['GET', 'flashmb']);
+    if (r.result) {
+      const d = JSON.parse(r.result);
+      if (d.db) db = d.db;
+      Object.assign(bots, d.bots || {});
+      ultimo = r.result;
+      console.log('NUVEM: dados carregados');
+    } else console.log('NUVEM: vazia, a gravar o estado atual');
+    pronto = true;
+  } catch (e) { console.log('NUVEM erro ao carregar: ' + e.message); setTimeout(iniciarNuvem, 10000); }
+};
+setInterval(async () => {
+  if (!pronto) return;
+  try { const t = estado(); if (t === ultimo) return; await nuvem(['SET', 'flashmb', t]); ultimo = t; }
+  catch (e) { console.log('NUVEM erro ao gravar: ' + e.message); }
+}, 20000);
+
+const hash = (s, salt) => crypto.scryptSync(s, salt, 32).toString('hex');
+const rnd = n => crypto.randomBytes(n).toString('hex');
+const send = (res, code, obj) => {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+};
+const gratisAte = () => (db.gratis && db.gratis.ate > Date.now()) ? db.gratis.ate : 0;
+const ateEf = u => u.suspenso ? 0 : Math.max(u.ate, gratisAte());
+const dias = u => Math.max(0, Math.ceil((ateEf(u) - Date.now()) / 86400000));
+const fmtDono = u => ({ nome: u.nome, email: u.email, plano: u.plano || 'essencial', ate: u.ate, dias: Math.max(0, Math.ceil((u.ate - Date.now()) / 86400000)), visto: u.visto || 0, suspenso: !!u.suspenso });
+const fmt = u => ({ nome: u.nome, email: u.email, tipo: u.tipo, plano: u.plano || 'essencial', ate: ateEf(u), dias: dias(u), visto: u.visto || 0 });
+const body = req => new Promise(ok => {
+  let d = '';
+  req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
+  req.on('end', () => { try { ok(JSON.parse(d || '{}')); } catch (e) { ok({}); } });
+});
+const tok = req => (req.headers.authorization || '').replace('Bearer ', '');
+const user = req => {
+  const e = db.tokens[tok(req)];
+  return e && e.tipo === 'user' ? db.users[e.email] : null;
+};
+const isDono = req => {
+  if (process.env.GESTOR_KEY && tok(req) === process.env.GESTOR_KEY) return true;
+  const e = db.tokens[tok(req)];
+  return !!e && e.tipo === 'dono';
+};
+const novoToken = (tipo, email) => {
+  const t = rnd(24);
+  db.tokens[t] = { tipo, email };
+  save();
+  return t;
+};
+const R = {};
+R['POST /registo'] = async (req, res, b) => {
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!email.includes('@') || String(b.senha || '').length < 6 || !b.nome)
+    return send(res, 400, { erro: 'Dados inválidos (senha com 6+ caracteres)' });
+  if (db.users[email]) return send(res, 409, { erro: 'Email já registado' });
+  const cod0 = db.codes[String(b.codigo || '').trim().toUpperCase()];
+  const cod = cod0 && !cod0.usado && !cod0.revogado ? cod0 : null;
+  if (!cod && !gratisAte()) return send(res, 403, { error: 'Sem código de aluguel' });
+  const salt = rnd(8);
+  db.users[email] = { nome: b.nome, email, tipo: 'Utilizador', plano: cod ? (cod.plano || 'essencial') : 'essencial', salt, h: hash(b.senha, salt), ate: cod ? Date.now() + (cod.ms || cod.dias * 86400000) : Date.now() };
+  if (cod) { cod.usado = email; cod.quando = Date.now(); }
+  save();
+  send(res, 200, { token: novoToken('user', email), conta: fmt(db.users[email]) });
+};
+R['POST /login'] = async (req, res, b) => {
+  const u = db.users[String(b.email || '').trim().toLowerCase()];
+  if (!u || hash(String(b.senha || ''), u.salt) !== u.h)
+    return send(res, 401, { erro: 'Email ou senha errados' });
+  send(res, 200, { token: novoToken('user', u.email), conta: fmt(u) });
+};
+R['GET /conta'] = async (req, res) => {
+  const u = user(req);
+  if (u) { u.visto = Date.now(); save(); }
+  u ? send(res, 200, fmt(u)) : send(res, 401, { erro: 'Sessão inválida' });
+};
+R['POST /ativar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sessão inválida' });
+  const c = db.codes[String(b.codigo || '').trim().toUpperCase()];
+  if (!c || c.usado || c.revogado)
+    return send(res, 400, { erro: 'Senha inválida ou já usada' });
+  c.usado = u.email;
+  c.quando = Date.now();
+  u.ate = Math.max(u.ate, Date.now()) + (c.ms || c.dias * 86400000); if (c.plano) u.plano = c.plano;
+  save();
+  send(res, 200, fmt(u));
+};
+R['POST /senha'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sessão inválida' });
+  if (hash(String(b.atual || ''), u.salt) !== u.h)
+    return send(res, 400, { erro: 'Senha atual errada' });
+  if (String(b.nova || '').length < 6)
+    return send(res, 400, { erro: 'Nova senha curta (6+)' });
+  u.salt = rnd(8);
+  u.h = hash(b.nova, u.salt);
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /sair'] = async (req, res) => {
+  delete db.tokens[tok(req)];
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/login'] = async (req, res, b) => {
+  const DE = String(process.env.DONO_EMAIL || 'pedroeliseu530@gmail.com').toLowerCase();
+  const uu = user(req);
+  if (!uu || String(uu.email).toLowerCase() !== DE) return send(res, 403, { erro: 'Só o dono desta conta pode entrar' });
+  let s = '';
+  try { s = (process.env.DONO_SENHA || fs.readFileSync(DONO, 'utf8')).trim(); } catch (e) {}
+  const a = Buffer.from(String(b.senha || '')), z = Buffer.from(s);
+  if (!s || a.length !== z.length || !crypto.timingSafeEqual(a, z))
+    return send(res, 401, { erro: 'Senha do dono errada' });
+  send(res, 200, { token: novoToken('dono', '') });
+};
+const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || 'https://wa.me/258854128696', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
+const precoDe = p => (db.precos && db.precos[p.id] != null) ? db.precos[p.id] : p.preco30;
+R['GET /planos'] = async (req, res) => { send(res, 200, Object.assign({}, PLANOS, { planos: PLANOS.planos.map(p => Object.assign({}, p, { preco30: precoDe(p) })) })); };
+R['POST /dono/gerar'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const out = [];
+  for (let i = 0; i < Math.min(+b.qtd || 1, 50); i++) {
+    const c = 'JT-' + rnd(2).toUpperCase() + '-' + rnd(2).toUpperCase();
+    db.codes[c] = { plano: (b.plano === 'basico' ? 'basico' : 'essencial'), dias: +b.dias || 30, unidade: ['min','h','d'].includes(b.unidade) ? b.unidade : 'd', ms: (+b.dias || 30) * ({min:60000,h:3600000,d:86400000}[b.unidade] || 86400000), criado: Date.now(), email: String(b.email || '').slice(0, 80) };
+    out.push(c);
+  }
+  save();
+  send(res, 200, { codigos: out });
+};
+R['GET /dono/utilizadores'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  send(res, 200, { utilizadores: Object.values(db.users).map(fmt) });
+};
+R['POST /dono/revogar'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const c = db.codes[String(b.codigo || '').toUpperCase()];
+  if (!c) return send(res, 404, { erro: 'Código não existe' });
+  c.revogado = true;
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /dono/codigos'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  send(res, 200, { codigos: Object.keys(db.codes).map(k => ({ codigo: k, ...db.codes[k] })) });
+};
+R['POST /dono/repor'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const c = db.codes[String(b.codigo || '').toUpperCase()];
+  if (!c) return send(res, 404, { erro: 'Código não existe' });
+  delete c.revogado;
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /dono/painel'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const g = gratisAte(); const pr = {}; PLANOS.planos.forEach(p => { pr[p.id] = precoDe(p); });
+  send(res, 200, { utilizadores: Object.values(db.users).map(fmtDono), codigos: Object.keys(db.codes).map(k => ({ codigo: k, ...db.codes[k] })), gratis: { ativo: !!g, ate: g, dias: g ? Math.ceil((g - Date.now()) / 86400000) : 0 }, precos: pr });
+};
+R['POST /dono/dias'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const u = db.users[String(b.email || '').toLowerCase()]; const n = parseInt(b.dias, 10);
+  if (!u) return send(res, 404, { erro: 'Cliente não existe' });
+  if (!n) return send(res, 400, { erro: 'Dias inválidos' });
+  u.ate = (n > 0 ? Math.max(u.ate, Date.now()) : u.ate) + n * 86400000; save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/suspender'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const u = db.users[String(b.email || '').toLowerCase()];
+  if (!u) return send(res, 404, { erro: 'Cliente não existe' });
+  u.suspenso = !!b.suspenso; save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/apagar'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const e = String(b.email || '').toLowerCase();
+  if (!db.users[e]) return send(res, 404, { erro: 'Cliente não existe' });
+  delete db.users[e];
+  Object.keys(db.tokens).forEach(t => { if (db.tokens[t].email === e) delete db.tokens[t]; });
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/gratis'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  if (b.desligar) db.gratis = { ate: 0 };
+  else { const n = parseInt(b.dias, 10); if (!(n > 0 && n <= 365)) return send(res, 400, { erro: 'Dias inválidos (1 a 365)' }); db.gratis = { ate: Date.now() + n * 86400000 }; }
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /dono/precos'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  db.precos = db.precos || {};
+  for (const id of ['basico', 'essencial']) { const v = parseInt(b[id], 10); if (v > 0) db.precos[id] = v; }
+  save();
+  send(res, 200, { ok: true });
+};
+db.cels = db.cels || {};
+const cel = u => (db.cels[u.email] = db.cels[u.email] || { aparelhos: {}, eventos: [] });
+const ev = (c, id, texto) => { c.eventos.unshift({ t: Date.now(), id, texto }); c.eventos.length = Math.min(c.eventos.length, 100); };
+R['POST /cel/codigo'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.codigo = String(Math.floor(100000 + Math.random() * 900000));
+  c.codigoAte = Date.now() + 600000;
+  c.principal = String(b.id || '');
+  c.aparelhos[c.principal] = { nome: b.nome || 'Principal', visto: Date.now(), principal: true, ordens: [] };
+  ev(c, c.principal, 'Código gerado');
+  save();
+  send(res, 200, { codigo: c.codigo });
+};
+R['POST /cel/ligar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  if (!c.codigo || String(b.codigo) !== c.codigo || Date.now() > c.codigoAte) return send(res, 400, { erro: 'Código errado ou expirado' });
+  const id = String(b.id || '');
+  c.aparelhos[id] = { nome: b.nome || 'Celular', visto: Date.now(), ordens: [] };
+  ev(c, id, 'Celular ligado');
+  save();
+  send(res, 200, { ok: true, principal: c.principal });
+};
+R['POST /cel/vivo'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const a = cel(u).aparelhos[String(b.id || '')];
+  if (!a) return send(res, 404, { erro: 'Celular não ligado' });
+  a.visto = Date.now();
+  a.info = b.info || a.info; if (b.nome) a.nome = String(b.nome).slice(0, 40); if (b.extra && typeof b.extra === "object") a.info = Object.assign({}, a.info || {}, b.extra);
+  const ordens = a.ordens;
+  a.ordens = [];
+  save();
+  send(res, 200, { ordens, parado: !!a.parado });
+};
+R['POST /bot/grupos'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.grupos = Array.isArray(b.grupos) ? b.grupos.slice(0, 300) : [];
+  c.gruposT = Date.now();
+  save();
+  send(res, 200, { ok: true, n: c.grupos.length });
+};
+R['GET /camp/grupos'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  send(res, 200, { grupos: (c.grupos || []).map(g => ({ id: g.id, nome: g.nome, n: (g.numeros || []).length })), t: c.gruposT || 0 });
+};
+R['GET /camp/numeros'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const id = String((req.url.split('id=')[1] || '')).split('&')[0];
+  const g = (cel(u).grupos || []).find(x => encodeURIComponent(x.id) === id || x.id === decodeURIComponent(id));
+  send(res, 200, { numeros: g ? g.numeros : [] });
+};
+R['POST /cel/desligar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || ''), alvo = String(b.alvo || '');
+  if (!c.principal || id !== c.principal) return send(res, 403, { erro: 'Só o celular principal desliga' });
+  if (!alvo || alvo === c.principal || !c.aparelhos[alvo]) return send(res, 404, { erro: 'Celular não encontrado' });
+  const nome = c.aparelhos[alvo].nome;
+  delete c.aparelhos[alvo];
+  c.codigoAte = 0;
+  ev(c, c.principal, 'Celular desligado: ' + nome);
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /cel/lista'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const out = Object.keys(c.aparelhos || {}).map(id => ({ id: id, nome: c.aparelhos[id].nome, visto: c.aparelhos[id].visto, principal: id === c.principal }));
+  send(res, 200, { principal: c.principal || '', aparelhos: out });
+};
+R['POST /sms/tarefa'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u); const agora = Date.now(); const de = String(b.de || '');
+  const mbs = (a) => Math.max(0, Number(a.info && a.info.mb0) || 0) + Math.max(0, Number(a.info && a.info.mb1) || 0);
+  const cand = Object.entries(c.aparelhos || {}).filter(([id, a]) => id !== de && agora - (a.visto || 0) < 45000 && !a.parado && !(a.info && (a.info.f_acc === false || a.info.transf === false)));
+  if (!cand.length) return send(res, 404, { erro: 'Nenhum celular de transferências online' });
+  cand.sort((x, y) => mbs(y[1]) - mbs(x[1]));
+  const [id, a] = cand[0];
+  const d = { megas: String(b.megas || ''), numero: String(b.numero || ''), cliente: String(b.cliente || ''), ref: String(b.ref || '') };
+  a.ordens = a.ordens || []; a.ordens.push({ t: agora, tipo: 'transferir', dados: d });
+  c.vendasSms = c.vendasSms || []; c.vendasSms.unshift(Object.assign({ t: agora, de, para: id, nome: a.nome || id, valor: String(b.valor || '') }, d));
+  c.vendasSms.length = Math.min(c.vendasSms.length, 100);
+  ev(c, id, 'Tarefa SMS: ' + d.megas + ' MB para ' + d.numero);
+  save(); send(res, 200, { ok: true, para: id, nome: a.nome || id });
+};
+R['POST /sms/vendas'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  send(res, 200, { vendas: cel(u).vendasSms || [] });
+};
+R['POST /cel/ordem'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const a = c.aparelhos[String(b.para || '')];
+  if (!a) return send(res, 404, { erro: 'Celular não existe' });
+  a.ordens.push({ t: Date.now(), tipo: String(b.tipo || ''), dados: b.dados || {} });
+  ev(c, String(b.para), 'Ordem: ' + String(b.tipo || ''));
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /cel/estado'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const lista = Object.keys(c.aparelhos).map(id => {
+    const a = c.aparelhos[id];
+    return { id, nome: a.nome, principal: !!a.principal, parado: !!a.parado, online: Date.now() - a.visto < 45000, visto: a.visto, info: a.info || null };
+  });
+  send(res, 200, { aparelhos: lista, eventos: c.eventos });
+};
+R['POST /ref/usar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const ref = String(b.ref || '').trim();
+  if (!ref) return send(res, 400, { erro: 'Sem referência' });
+  c.refs = c.refs || {};
+  if (c.refs[ref]) return send(res, 200, { ok: false, por: c.refs[ref].por, entregue: c.refs[ref].entregue });
+  c.refs[ref] = { por: String(b.por || ''), t: Date.now() }; if (c.refs[ref].por === 'app') c.refs[ref].entregue = false;
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /cel/limpar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sess\u00e3o' });
+  const c = cel(u);
+  let n = 0;
+  for (const id of Object.keys(c.aparelhos)) { const a = c.aparelhos[id]; n += (a.ordens || []).length; a.ordens = [{ t: Date.now(), tipo: 'limpar', dados: {} }]; }
+  save();
+  send(res, 200, { ok: true, removidas: n });
+};
+R['POST /cel/concluido'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  c.concluidos = c.concluidos || [];
+  c.concluidos.push({ t: Date.now(), ref: b.ref || '', numero: b.numero || '', megas: b.megas || '', disp: b.disp || '', ok: b.ok !== false, motivo: b.motivo || '', trocarSim: !!b.trocarSim });
+  if (c.concluidos.length > 200) c.concluidos.shift(); if (b.ref && b.ok === true) { const r0 = (c.refs || {})[String(b.ref).trim()]; if (r0 && r0.por === 'app') r0.entregue = true; }
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /bot/concluidos'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const lista = c.concluidos || [];
+  c.concluidos = [];
+  save();
+  send(res, 200, { lista });
+};
+R['POST /cel/remover'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || '');
+  if (!c.aparelhos[id] || c.aparelhos[id].principal) return send(res, 400, { erro: 'Não pode remover' });
+  delete c.aparelhos[id];
+  ev(c, id, 'Celular removido');
+  save();
+  send(res, 200, { ok: true });
+};
+const bots = {};
+const BT = req => String(req.headers['x-token'] || '').trim().toUpperCase();
+R['POST /bot/sync'] = async (req, res, b) => {
+  const t = BT(req);
+  if (!/^FM-[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(t)) return send(res, 401, { erro: 'Token inválido' });
+  const x = bots[t] = bots[t] || { cmds: [] };
+  x.est = b.estado || {}; x.t = Date.now();
+  const cmds = x.cmds; x.cmds = [];
+  send(res, 200, { cmds });
+};
+R['GET /bot/estado'] = async (req, res) => {
+  const x = bots[BT(req)];
+  if (!x) return send(res, 404, { erro: 'Bot não ligado' });
+  const on = Date.now() - x.t < 20000;
+  send(res, 200, Object.assign({}, x.est, { conectado: on && !!x.est.conectado, online: on, agora: Date.now() }));
+};
+['parar', 'retomar', 'modo', 'numero', 'atraso'].forEach(n => {
+  R['POST /bot/' + n] = async (req, res, b) => {
+    const x = bots[BT(req)];
+    if (!x) return send(res, 404, { erro: 'Bot não ligado' });
+    x.cmds.push({ rota: '/' + n, corpo: b });
+    x.cmds = x.cmds.slice(-20);
+    send(res, 200, Object.assign({ ok: true }, x.est));
+  };
+});
+db.pedidos = db.pedidos || {};
+const gerarT = () => { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; const p = () => Array.from({ length: 5 }, () => c[Math.floor(Math.random() * c.length)]).join(''); return 'FM-' + p() + '-' + p(); };
+R['POST /bot/pedir'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const n = String(b.numero || '').replace(/\D/g, '');
+  if (n.length < 9 || n.length > 13) return send(res, 400, { erro: 'Número inválido' });
+  const p = db.pedidos[u.email] = db.pedidos[u.email] || { token: gerarT(), estado: 'pendente' };
+  p.numero = n; save();
+  send(res, 200, { ok: true, estado: p.estado });
+};
+R['GET /bot/meu'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const p = db.pedidos[u.email];
+  if (!p) return send(res, 404, { erro: 'Sem pedido' });
+  const x = bots[p.token] || { est: {} };
+  const on = !!x.t && Date.now() - x.t < 20000;
+  send(res, 200, { estado: p.estado, numero: p.numero, codigo: x.est.codigo || '' });
+};
+R['GET /bot/pendentes'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const l = Object.keys(db.pedidos).filter(e => db.pedidos[e].estado === 'pendente').map(e => ({ email: e, numero: db.pedidos[e].numero, token: db.pedidos[e].token }));
+  send(res, 200, { pedidos: l });
+};
+R['POST /bot/criado'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const p = db.pedidos[b.email];
+  if (!p) return send(res, 404, { erro: 'Sem pedido' });
+  p.estado = 'criado'; save();
+  send(res, 200, { ok: true });
+};
+
+http.createServer(async (req, res) => {
+const f = R[req.method + ' ' + req.url.split('?')[0]];
+  if (!f) return send(res, 404, { erro: 'Não existe' });
+  try { await f(req, res, await body(req)); }
+  catch (e) { send(res, 500, { erro: 'Erro interno' }); }
+}).listen(process.env.PORT || 3000, '0.0.0.0', () => { console.log('FLASH MB servidor na porta 3000'); iniciarNuvem(); });
+R['POST /cel/parar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const de = c.aparelhos[String(b.de || '')];
+  const a = c.aparelhos[String(b.id || '')];
+  if (!de || !de.principal) return send(res, 403, { erro: 'Só o principal' });
+  if (!a) return send(res, 404, { erro: 'Celular não existe' });
+  if (a.principal) return send(res, 400, { erro: 'Não pode parar o principal' });
+  a.parado = !!b.parado;
+  ev(c, String(b.id), a.parado ? 'Parado pelo principal' : 'Ligado pelo principal');
+  save();
+  send(res, 200, { ok: true, parado: a.parado });
+};
+R['POST /cel/principal'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const id = String(b.id || '');
+  const a = c.aparelhos[id];
+  if (!a) return send(res, 404, { erro: 'Celular não ligado' });
+  if (b.ligar) {
+    Object.keys(c.aparelhos).forEach(k => { c.aparelhos[k].principal = false; });
+    a.principal = true; a.parado = false; c.principal = id;
+  } else if (c.principal === id) { a.principal = false; c.principal = ''; }
+  ev(c, id, b.ligar ? 'Passou a principal' : 'Deixou de ser principal');
+  save();
+  send(res, 200, { ok: true, principal: c.principal });
+};
+
+R['POST /ref/chegou'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sessão' });
+  const ref = String(b.ref || '').trim();
+  if (!ref) return send(res, 400, { error: 'Sem referência' });
+  const c = cel(u);
+  c.chegou = c.chegou || {};
+  c.chegou[ref] = { t: Date.now() };
+  save();
+  send(res, 200, { ok: true });
+};
+
+R['POST /ref/libertar'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sess\u00e3o' });
+  const c = cel(u);
+  const ref = String(b.ref || '').trim();
+  const r0 = (c.refs || {})[ref];
+  if (r0 && r0.por === 'app' && r0.entregue === false) { delete c.refs[ref]; save(); return send(res, 200, { ok: true, libertada: true }); }
+  send(res, 200, { ok: true, libertada: false });
+};
+R['POST /ref/viu'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { error: 'Sem sessão' });
+  const ref = String(b.ref || '').trim();
+  const c = cel(u);
+  send(res, 200, { chegou: !!(c.chegou && c.chegou[ref]) });
+};

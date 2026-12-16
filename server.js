@@ -408,6 +408,27 @@ R['POST /cel/concluido'] = async (req, res, b) => {
   save();
   send(res, 200, { ok: true });
 };
+R['POST /cel/progresso'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const ref = String(b.ref || '').trim();
+  if (!ref) return send(res, 400, { erro: 'Sem referência' });
+  c.progresso = c.progresso || [];
+  c.progresso.push({ t: Date.now(), ref, numero: String(b.numero || ''), megas: Number(b.megas) || 0, estado: String(b.estado || ''), parte: Number(b.parte) || 0, entregue: Number(b.entregue) || 0, total: Number(b.total) || 0, falta: Number(b.falta) || 0, disp: String(b.disp || ''), dispNome: String(b.dispNome || '') });
+  if (c.progresso.length > 150) c.progresso.shift();
+  save();
+  send(res, 200, { ok: true });
+};
+R['GET /bot/progresso'] = async (req, res) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u);
+  const lista = c.progresso || [];
+  c.progresso = [];
+  if (lista.length) save();
+  send(res, 200, { lista });
+};
 R['GET /bot/concluidos'] = async (req, res) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
