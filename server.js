@@ -260,7 +260,7 @@ R['POST /cel/vivo'] = async (req, res, b) => {
   const a = cel(u).aparelhos[String(b.id || '')];
   if (!a) return send(res, 404, { erro: 'Celular não ligado' });
   a.visto = Date.now();
-  a.info = b.info || a.info; if (b.nome) a.nome = String(b.nome).slice(0, 40); if (b.extra && typeof b.extra === "object") a.info = Object.assign({}, a.info || {}, b.extra);
+  a.info = b.info || a.info; if (b.nome && !a.nomeFixo) a.nome = String(b.nome).slice(0, 40); if (b.extra && typeof b.extra === "object") a.info = Object.assign({}, a.info || {}, b.extra);
   const ordens = a.ordens;
   a.ordens = [];
   save();
@@ -395,6 +395,23 @@ R['POST /ref/usar'] = async (req, res, b) => {
   c.refs[ref] = { por: String(b.por || ''), t: Date.now() }; if (c.refs[ref].por === 'app') c.refs[ref].entregue = false;
   save();
   send(res, 200, { ok: true });
+};
+R['POST /cel/nome'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sess\u00e3o' });
+  const c = cel(u);
+  const novo = String(b.nome || '').trim().slice(0, 40);
+  if (!novo) return send(res, 400, { erro: 'Sem nome' });
+  const q = String(b.para || '').trim().toLowerCase();
+  const ids = Object.keys(c.aparelhos);
+  let id = ids.find(i => i === b.para) || ids.find(i => String(c.aparelhos[i].nome || '').toLowerCase() === q);
+  if (!id && /^[0-9]+$/.test(q)) id = ids[Number(q) - 1];
+  if (!id) return send(res, 404, { erro: 'Celular n\u00e3o encontrado' });
+  const antigo = c.aparelhos[id].nome;
+  c.aparelhos[id].nome = novo; c.aparelhos[id].nomeFixo = true;
+  ev(c, id, 'Nome: ' + antigo + ' -> ' + novo);
+  save();
+  send(res, 200, { ok: true, id, antigo, nome: novo });
 };
 R['POST /cel/limpar'] = async (req, res, b) => {
   const u = user(req);
