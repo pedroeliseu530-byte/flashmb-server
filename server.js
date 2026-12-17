@@ -363,6 +363,29 @@ R['POST /sms/vendas'] = async (req, res, b) => {
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
   send(res, 200, { vendas: cel(u).vendasSms || [] });
 };
+R['POST /cel/recebi'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u), a = c.aparelhos[String(b.id || '')];
+  if (!a) return send(res, 404, { erro: 'Celular não ligado' });
+  a.ack = true;
+  c.recebidas = c.recebidas || {};
+  if (b.ref) c.recebidas[String(b.ref)] = Date.now();
+  for (const k of Object.keys(c.recebidas)) if (Date.now() - c.recebidas[k] > 86400000) delete c.recebidas[k];
+  save();
+  send(res, 200, { ok: true });
+};
+R['POST /cel/conferir'] = async (req, res, b) => {
+  const u = user(req);
+  if (!u) return send(res, 401, { erro: 'Sem sessão' });
+  const c = cel(u), a = c.aparelhos[String(b.para || '')], ref = String(b.ref || '');
+  if (!a) return send(res, 404, { erro: 'Celular não existe' });
+  const meu = (o) => o.tipo === 'transferir' && o.dados && o.dados.ref === ref;
+  const naFila = (a.ordens || []).some(meu);
+  let retirado = false;
+  if (b.retirar && naFila) { a.ordens = a.ordens.filter((o) => !meu(o)); retirado = true; save(); }
+  send(res, 200, { recebido: !!(c.recebidas && c.recebidas[ref]), naFila, retirado, suporta: !!a.ack });
+};
 R['POST /cel/ordem'] = async (req, res, b) => {
   const u = user(req);
   if (!u) return send(res, 401, { erro: 'Sem sessão' });
