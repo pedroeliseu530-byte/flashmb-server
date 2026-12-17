@@ -124,15 +124,19 @@ R['POST /sair'] = async (req, res) => {
   save();
   send(res, 200, { ok: true });
 };
+// LIMITE_DONO: 5 senhas erradas bloqueiam 15 minutos
+const falhasDono = { n: 0, ate: 0 };
 R['POST /dono/login'] = async (req, res, b) => {
   const DE = String(process.env.DONO_EMAIL || 'pedroeliseu530@gmail.com').toLowerCase();
   const uu = user(req);
   if (!uu || String(uu.email).toLowerCase() !== DE) return send(res, 403, { erro: 'Só o dono desta conta pode entrar' });
+  if (Date.now() < falhasDono.ate) return send(res, 429, { erro: 'Muitas tentativas. Espera 15 minutos' });
   let s = '';
   try { s = (process.env.DONO_SENHA || fs.readFileSync(DONO, 'utf8')).trim(); } catch (e) {}
   const a = Buffer.from(String(b.senha || '')), z = Buffer.from(s);
   if (!s || a.length !== z.length || !crypto.timingSafeEqual(a, z))
-    return send(res, 401, { erro: 'Senha do dono errada' });
+    { if (++falhasDono.n >= 5) { falhasDono.n = 0; falhasDono.ate = Date.now() + 900000; } return send(res, 401, { erro: 'Senha do dono errada' }); }
+  falhasDono.n = 0;
   send(res, 200, { token: novoToken('dono', '') });
 };
 const PLANOS = { whatsapp: process.env.DONO_WHATSAPP || 'https://wa.me/258854128696', duracoes: [30, 60, 90, 365], planos: [ { id: 'basico', nome: 'Básico', preco30: 200, celulares: 2, grupos: 3, abas: ['Execução','Transferências','Pagamentos','Resumo','Celulares','Bot','Conta','Config'] }, { id: 'essencial', nome: 'Essencial', preco30: 400, celulares: 99, grupos: 99, abas: [] } ] };
