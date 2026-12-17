@@ -544,6 +544,19 @@ R['POST /bot/criado'] = async (req, res, b) => {
   send(res, 200, { ok: true });
 };
 
+// ATUALIZA_PATCH (versão nova da app)
+R['GET /app/versao'] = async (req, res) => {
+  let v = { code: 0 };
+  try { v = JSON.parse(fs.readFileSync(__dirname + '/versao.json', 'utf8')); } catch (e) {}
+  send(res, 200, Object.assign({}, v, { url: 'https://flashmb-server.onrender.com/app/flashmb.apk' }));
+};
+R['GET /app/flashmb.apk'] = async (req, res) => {
+  const f = __dirname + '/app/flashmb.apk';
+  if (!fs.existsSync(f)) return send(res, 404, { erro: 'Sem APK' });
+  res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': fs.statSync(f).size });
+  fs.createReadStream(f).pipe(res);
+};
+
 http.createServer(async (req, res) => {
 if (req.method === 'GET' && /^\/r\/[A-Za-z0-9_-]{2,20}/.test(req.url)) return paginaRef(req, res);
 const f = R[req.method + ' ' + req.url.split('?')[0]];
