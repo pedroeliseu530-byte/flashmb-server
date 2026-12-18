@@ -571,7 +571,7 @@ R['POST /bot/criado'] = async (req, res, b) => {
 R['GET /app/versao'] = async (req, res) => {
   let v = { code: 0 };
   try { v = JSON.parse(fs.readFileSync(__dirname + '/versao.json', 'utf8')); } catch (e) {}
-  send(res, 200, Object.assign({}, v, { url: 'https://flashmb-server.onrender.com/app/flashmb.apk' }));
+  send(res, 200, Object.assign({}, v, { url: 'https://flashmb-server-59mz.onrender.com/app/flashmb.apk' }));
 };
 R['GET /app/flashmb.apk'] = async (req, res) => {
   const f = __dirname + '/app/flashmb.apk';
