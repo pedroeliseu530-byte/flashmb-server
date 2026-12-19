@@ -517,6 +517,15 @@ R['POST /bot/sync'] = async (req, res, b) => {
   const x = bots[t] = bots[t] || { cmds: [] };
   x.est = b.estado || {}; x.t = Date.now();
   const cmds = x.cmds; x.cmds = [];
+  try {
+    const em = Object.keys(db.pedidos || {}).find((e) => db.pedidos[e] && db.pedidos[e].token === t);
+    const uA = em && db.users && db.users[em];
+    if (uA && String(uA.tipo || '').toLowerCase() !== 'dono') {
+      const pA = db.pedidos[em];
+      if (dias(uA) <= 0) { cmds.push({ rota: '/parar', corpo: {} }); if (!pA.pAl) { pA.pAl = true; save(); } }
+      else if (pA.pAl) { cmds.push({ rota: '/retomar', corpo: {} }); pA.pAl = false; save(); }
+    }
+  } catch (e) {}
   send(res, 200, { cmds });
 };
 R['GET /bot/estado'] = async (req, res) => {
