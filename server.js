@@ -551,7 +551,7 @@ R['POST /bot/pedir'] = async (req, res, b) => {
   const n = String(b.numero || '').replace(/\D/g, '');
   if (n.length < 9 || n.length > 13) return send(res, 400, { erro: 'Número inválido' });
   const p = db.pedidos[u.email] = db.pedidos[u.email] || { token: gerarT(), estado: 'pendente' };
-  p.numero = n; save();
+  p.numero = n; p.estado = 'pendente'; save();
   send(res, 200, { ok: true, estado: p.estado });
 };
 R['GET /bot/meu'] = async (req, res) => {
