@@ -63,6 +63,16 @@ const isDono = req => {
   const e = db.tokens[tok(req)];
   return !!e && e.tipo === 'dono';
 };
+
+// GESTORES_PATCH: GESTORES="chaveA:5,chaveB:5" (chave:maximo de clientes)
+const GESTORES = {};
+String(process.env.GESTORES || '').split(',').forEach(x => {
+  const [k, c] = x.trim().split(':');
+  if (k) GESTORES[k] = Number(c) || 5;
+});
+const haGestores = () => Object.keys(GESTORES).length > 0;
+// as chaves dos gestores so servem para /bot/pendentes e /bot/criado
+const isGestor = req => isDono(req) || GESTORES[tok(req)] !== undefined;
 const novoToken = (tipo, email) => {
   const t = rnd(24);
   db.tokens[t] = { tipo, email };
@@ -564,16 +574,53 @@ R['GET /bot/meu'] = async (req, res) => {
   send(res, 200, { estado: p.estado, numero: p.numero, codigo: x.est.codigo || '' });
 };
 R['GET /bot/pendentes'] = async (req, res) => {
-  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
-  const l = Object.keys(db.pedidos).filter(e => db.pedidos[e].estado === 'pendente').map(e => ({ email: e, numero: db.pedidos[e].numero, token: db.pedidos[e].token }));
-  send(res, 200, { pedidos: l });
+  if (!isGestor(req)) return send(res, 401, { erro: 'Só o dono' });
+  const k = tok(req);
+  let l = Object.keys(db.pedidos).filter(e => db.pedidos[e].estado === 'pendente');
+  if (haGestores()) {
+    const max = GESTORES[k];
+    if (max === undefined) l = [];            // chave do dono/Render: nao recebe clientes
+    else {
+      let usados = Object.values(db.pedidos).filter(p => p.gestor === k).length;
+      let mudou = false;
+      l.forEach(e => {
+        const p = db.pedidos[e];
+        if (!p.gestor && usados < max) { p.gestor = k; usados++; mudou = true; }
+      });
+      if (mudou) save();
+      l = l.filter(e => db.pedidos[e].gestor === k);
+    }
+  }
+  send(res, 200, { pedidos: l.map(e => ({ email: e, numero: db.pedidos[e].numero, token: db.pedidos[e].token })) });
 };
 R['POST /bot/criado'] = async (req, res, b) => {
-  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  if (!isGestor(req)) return send(res, 401, { erro: 'Só o dono' });
   const p = db.pedidos[b.email];
   if (!p) return send(res, 404, { erro: 'Sem pedido' });
+  if (haGestores() && p.gestor && GESTORES[tok(req)] !== undefined && p.gestor !== tok(req)) return send(res, 403, { erro: 'Pedido de outro gestor' });
   p.estado = 'criado'; save();
   send(res, 200, { ok: true });
+};
+// ver quantos clientes tem cada gestor (so o dono)
+R['GET /bot/gestores'] = async (req, res) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  const out = Object.keys(GESTORES).map(k => ({
+    gestor: '…' + k.slice(-4), maximo: GESTORES[k],
+    clientes: Object.values(db.pedidos).filter(p => p.gestor === k).length
+  }));
+  const sem = Object.values(db.pedidos).filter(p => !p.gestor).length;
+  send(res, 200, { gestores: out, clientes_sem_gestor: sem });
+};
+// libertar clientes de um gestor que caiu: {"gestor":"chave"} ou {"email":"x@y.com"}
+R['POST /bot/reatribuir'] = async (req, res, b) => {
+  if (!isDono(req)) return send(res, 401, { erro: 'Só o dono' });
+  let n = 0;
+  Object.keys(db.pedidos).forEach(e => {
+    const p = db.pedidos[e];
+    if ((b.email && e === b.email) || (b.gestor && p.gestor === b.gestor)) { delete p.gestor; p.estado = 'pendente'; n++; }
+  });
+  save();
+  send(res, 200, { ok: true, reabertos: n });
 };
 
 // ATUALIZA_PATCH (versão nova da app)
