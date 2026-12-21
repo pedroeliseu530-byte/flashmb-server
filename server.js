@@ -14,27 +14,44 @@ const nuvem = async (cmd) => {
   const r = await fetch(UP, { method: 'POST', headers: { Authorization: 'Bearer ' + UT, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) });
   return r.json();
 };
-const estado = () => JSON.stringify({ db, bots });
+// NUVEM_PATCH2: so o db, comprimido, no maximo de 5 em 5 min; nunca grava por cima se houver erro
+const zlib = require('zlib');
+const estado = () => JSON.stringify({ db });
+const empacotar = t => 'gz:' + zlib.gzipSync(Buffer.from(t, 'utf8')).toString('base64');
+const desempacotar = r => String(r).startsWith('gz:') ? zlib.gunzipSync(Buffer.from(String(r).slice(3), 'base64')).toString('utf8') : String(r);
 
 const iniciarNuvem = async () => {
   if (!UP || !UT) return console.log('NUVEM: sem variaveis Upstash');
   try {
     const r = await nuvem(['GET', 'flashmb']);
+    if (!r || !('result' in r)) throw new Error((r && r.error) || 'resposta inesperada do Upstash');
     if (r.result) {
-      const d = JSON.parse(r.result);
+      const t = desempacotar(r.result);
+      const d = JSON.parse(t);
       if (d.db) db = d.db;
-      Object.assign(bots, d.bots || {});
-      ultimo = r.result;
+      db.pedidos = db.pedidos || {}; db.cels = db.cels || {};
+      ultimo = t;
       console.log('NUVEM: dados carregados');
     } else console.log('NUVEM: vazia, a gravar o estado atual');
     pronto = true;
-  } catch (e) { console.log('NUVEM erro ao carregar: ' + e.message); setTimeout(iniciarNuvem, 10000); }
+  } catch (e) { console.log('NUVEM erro ao carregar: ' + e.message); setTimeout(iniciarNuvem, 60000); }
 };
-setInterval(async () => {
-  if (!pronto) return;
-  try { const t = estado(); if (t === ultimo) return; await nuvem(['SET', 'flashmb', t]); ultimo = t; }
-  catch (e) { console.log('NUVEM erro ao gravar: ' + e.message); }
-}, 20000);
+let gravando = false, ultimaGravacao = 0;
+const gravar = async (forcar) => {
+  if (!pronto || gravando) return;
+  if (!forcar && Date.now() - ultimaGravacao < 300000) return;
+  gravando = true;
+  try {
+    const t = estado();
+    if (t === ultimo) return;
+    const r = await nuvem(['SET', 'flashmb', empacotar(t)]);
+    if (!r || r.error || r.result !== 'OK') throw new Error((r && r.error) || 'SET sem OK');
+    ultimo = t; ultimaGravacao = Date.now();
+  } catch (e) { console.log('NUVEM erro ao gravar: ' + e.message); }
+  finally { gravando = false; }
+};
+setInterval(() => gravar(false), 30000);
+process.on('SIGTERM', async () => { try { await gravar(true); } catch (e) {} process.exit(0); });
 
 const hash = (s, salt) => crypto.scryptSync(s, salt, 32).toString('hex');
 const rnd = n => crypto.randomBytes(n).toString('hex');
